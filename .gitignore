@@ -1,0 +1,11 @@
+.build/
+.DS_Store
+*.app/
+*.dmg
+*.pkg
+*.zip
+*.p12
+*.pem
+*.key
+*.mobileprovision
+.DerivedData/

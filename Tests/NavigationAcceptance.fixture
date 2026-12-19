@@ -1,0 +1,105 @@
+let startTime = CACurrentMediaTime()
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+extension Launcher {
+    func simulationKey(_ code:UInt16,_ ch:String,_ flags:NSEvent.ModifierFlags = [.function,.numericPad]) -> NSEvent {
+        NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:CACurrentMediaTime(),windowNumber:window.windowNumber,context:nil,characters:ch,charactersIgnoringModifiers:ch,isARepeat:false,keyCode:code)!
+    }
+    func simulateTile(_ tile:Tile,_ type:NSEvent.EventType,_ local:NSPoint) {
+        let evt=NSEvent.mouseEvent(with:type,location:background.convert(local,to:nil),modifierFlags:[],timestamp:CACurrentMediaTime(),windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:type == .leftMouseUp ? 0 : 1)!
+        switch type {case .leftMouseDown:tile.mouseDown(with:evt);case .leftMouseDragged:tile.mouseDragged(with:evt);case .leftMouseUp:tile.mouseUp(with:evt);default:break}
+    }
+    func beginTravel(_ tile:Tile,_ end:NSPoint) {
+        let start=NSPoint(x:tile.frame.midX,y:tile.frame.midY)
+        simulateTile(tile,.leftMouseDown,start)
+        for i in 1...24 {let t=CGFloat(i)/24; simulateTile(tile,.leftMouseDragged,NSPoint(x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t))}
+    }
+    func atPage(_ n:Int) { page=n;render() }
+    func testSavedCopy() throws {
+        // Use only this fixture's synthetic layout; never read or overwrite existing layouts.
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("lp-nav-je-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let src=dir.appendingPathComponent("synthetic.json")
+        try layout.save(to:src)
+        layoutURL=dir.appendingPathComponent("layout.json")
+        try FileManager.default.copyItem(at:src,to:layoutURL)
+        layout=try LPLayout.load(from:layoutURL); let origBefore=try Data(contentsOf:src)
+        saveBlocked=false; applyFilter();render()
+        let before=layout, initialHidden=layout.hidden
+        atPage(1)
+        let tile=displayedTiles.values.sorted{$0.tag<$1.tag}[4], key=filtered[tile.tag].key, g=grid()
+        let edge=NSPoint(x:max(32,g.frames[0].midX-92),y:g.frames[10].midY)
+        beginTravel(tile,edge);simulateTile(tile,.leftMouseUp,edge);render()
+        let reopened=try LPLayout.load(from:layoutURL)
+        dragCheck(reopened==layout && before != reopened && reopened.packedVisiblePages(available:Set(byID.keys))[0].items.contains{$0.key==key}, "isolated synthetic layout: actual page 2 item moved to actual page 1 and persisted")
+        dragCheck(reopened.allAppIDs==before.allAppIDs && reopened.hidden==initialHidden && (try? Data(contentsOf:src))==origBefore,"isolated synthetic layout: no IDs, hidden data or fixture source bytes changed")
+    }
+    func testArrows() {
+        _=window.makeFirstResponder(search)
+        let right=simulationKey(124,"\u{f703}"), left=simulationKey(123,"\u{f702}")
+        window.sendEvent(right); dragCheck(page == 1,"standard hardware right via window dispatch with search focus")
+        window.sendEvent(left);dragCheck(page == 0,"standard hardware left via window dispatch")
+        let equivalent=window.performKeyEquivalent(with:right)
+        dragCheck(equivalent && page==1,"AppKit key-equivalent dispatch handles empty-search arrow")
+        atPage(0)
+        window.sendEvent(simulationKey(0,"\u{f703}",[]))
+        dragCheck(page == 1,"mapped logical right-arrow event also turns page")
+        atPage(0)
+        let editor=NSTextView();editor.string=""
+        let searchDelegate = search.delegate
+        let textRoute = searchDelegate?.control?(search,textView:editor,doCommandBy:#selector(NSResponder.moveRight(_:))) ?? false
+        dragCheck(textRoute && page==1,"AppKit field-editor movement command turns page with empty query")
+        atPage(0); search.stringValue="软件"; editor.string="软件"
+        let queryRoute = searchDelegate?.control?(search,textView:editor,doCommandBy:#selector(NSResponder.moveRight(_:))) ?? false
+        dragCheck(!queryRoute && !handleKey(left) && page==0,"text cursor keeps arrows with query")
+        search.stringValue=""; editor.string=""
+        editor.setMarkedText("zh",selectedRange:NSRange(location:2,length:0),replacementRange:NSRange(location:NSNotFound,length:0))
+        let imeRoute=searchDelegate?.control?(search,textView:editor,doCommandBy:#selector(NSResponder.moveRight(_:))) ?? false
+        dragCheck(editor.hasMarkedText() && !imeRoute && page==0,"marked composition is never paged by field-editor delegate")
+        search.stringValue=""; window.sendEvent(simulationKey(124,"\u{f703}",[.shift,.function,.numericPad]));dragCheck(page==0,"modified arrow retained by editor")
+        nextButton.performClick(nil); dragCheck(page==1,"existing next button");previousButton.performClick(nil);dragCheck(page==0,"existing previous button")
+    }
+    func testGutter(_ dir:Int,hold:Bool,returnToGrid:Bool=false,cancel:Bool=false) {
+        let initial=dir<0 ? 1 : 0
+        atPage(initial);let old=layout
+        let tile=displayedTiles.values.sorted{$0.tag<$1.tag}[3], source=tile.representedPath!
+        let g=grid()
+        let p=NSPoint(x:dir<0 ? max(32,g.frames[0].midX-92) : min(background.bounds.maxX-32,g.frames[6].midX+92),y:g.frames[10].midY)
+        beginTravel(tile,p)
+        if hold {RunLoop.main.run(until:Date().addingTimeInterval(0.62))}
+        if cancel {window.sendEvent(simulationKey(53,"\u{1b}",[]));simulateTile(tile,.leftMouseUp,p);render();dragCheck(layout==old && page==initial && dragTile==nil,"Escape during cross-page drag restores original layout/page");return}
+        let finish=returnToGrid ? NSPoint(x:g.frames[7].midX,y:g.frames[7].midY) : p
+        if returnToGrid {simulateTile(tile,.leftMouseDragged,finish)}
+        simulateTile(tile,.leftMouseUp,finish);render()
+        let target=initial+dir
+        let pages=layout.packedVisiblePages(available:Set(byID.keys))
+        dragCheck(page==target && pages[target].items.contains{$0.key == .app(source)} && layout.allAppIDs==old.allAppIDs && dragTile==nil,
+                 "moving via "+(dir<0 ? "left":"right")+" visible grid margin commits on destination, hold="+String(hold)+" grid="+String(returnToGrid))
+    }
+    func testFolder(direction: Int, keep:Bool=false,cancel:Bool=false) {
+        let child=Self.acceptanceIDs[0], kid2=Self.acceptanceIDs[1]
+        let id=layout.createFolder(child,over:kid2)!
+        if keep {_=layout.moveApp(Self.acceptanceIDs[2],into:id,at:2)}
+        applyFilter();render();openApp(displayedTiles["folder:"+id.uuidString]!);render()
+        let old=layout,tile=displayedTiles[child]!, g=mainGrid()
+        let dst=direction==0 ? NSPoint(x:g.frames[3].midX,y:g.frames[3].midY) : NSPoint(x:g.frames[0].midX,y:g.frames[14].midY)
+        beginTravel(tile,dst)
+        if cancel {window.sendEvent(simulationKey(53,"\u{1b}",[]));simulateTile(tile,.leftMouseUp,dst);render()
+            dragCheck(layout==old && activeFolder==id && iconKeys().contains(child) && dragTile==nil,"Escape after crossing folder edge restores exact original folder");return}
+        simulateTile(tile,.leftMouseUp,dst);render()
+        dragCheck(activeFolder==nil && layout.pages.flatMap(\.items).contains{$0.key == .app(child)} && iconKeys().contains(child)
+          && (keep ? currentFolder(id)?.apps.count==2 : currentFolder(id)==nil) && layout.allAppIDs==old.allAppIDs,
+          "outward drag via "+(direction == 0 ? "side":"empty row")+" restores to parent; "+(keep ? "two siblings remain":"singleton dissolves"))
+    }
+}
+let a=Launcher.dragFixture(paged:true);a.testArrows()
+Launcher.dragFixture(paged:true).testFolder(direction:0)
+Launcher.dragFixture(paged:true).testFolder(direction:1,keep:true)
+Launcher.dragFixture(paged:true).testFolder(direction:0,cancel:true)
+Launcher.dragFixture(paged:true).testGutter(-1,hold:true)
+Launcher.dragFixture(paged:true).testGutter(1,hold:true,returnToGrid:true)
+Launcher.dragFixture(paged:true).testGutter(-1,hold:false)
+Launcher.dragFixture(paged:true).testGutter(1,hold:true,cancel:true)
+do {try Launcher.dragFixture(paged:true).testSavedCopy()} catch {dragCheck(false,"copy of real layout reload failed: "+String(describing:error))}
+exit(dragFailure == 0 ? 0 : 1)

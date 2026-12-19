@@ -1,0 +1,87 @@
+let startTime=CACurrentMediaTime()
+let app=NSApplication.shared
+app.setActivationPolicy(.prohibited)
+var gapTestPreferenceWrites=0
+extension Launcher {
+    func spin(_ y:Int32,control:Bool=true) {
+        let e=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:y,wheel2:0,wheel3:0)!
+        if control {e.flags = .maskControl}
+        background.scrollWheel(with:NSEvent(cgEvent:e)!)
+    }
+    func preset(_ g:CGFloat,_ size:CGSize) {
+        window.setContentSize(size);gapScale=g;render()
+    }
+    func testScaledGrid() {
+        let wide=CGSize(width:2560,height:1440)
+        preset(1,wide);let old=layout
+        let token=Self.acceptanceIDs[1], mainTile=displayedTiles[token]!
+        let img=mainTile.image!, cell=mainTile.cell!, originalGrid=grid(), originalBounds=mainTile.bounds
+        dragCheck(img.size==CGSize(width:72,height:72) &&
+                    img.representations.contains{$0.pixelsWide==144 && $0.pixelsHigh==144} && originalBounds.height==100,
+                  "5K default remains 72 × 72 pt drawn from 144 × 144, 100pt tile")
+        let i=cell.imageRect(forBounds:mainTile.bounds),label=cell.titleRect(forBounds:mainTile.bounds)
+        dragCheck(abs(i.width-72)<0.1 && label.minY>=i.maxY,"default AppKit icon and name never collide")
+        let oldImage=mainTile.image
+        spin(1)
+        dragCheck(mainTile.image === oldImage,"sub-step wheel movement retains the same native image and avoids decoding")
+        let previous=gapTestPreferenceWrites, initialG=gapScale
+        spin(34)
+        let now=displayedTiles[token]!, firstChanged=now.image!.size.width
+        dragCheck(gapScale>initialG && gapTestPreferenceWrites==previous+1 && grid().frames[0].width>originalGrid.frames[0].width && firstChanged>72,
+                  "real Control + wheel grows grid and visible icon in the same direction")
+        for _ in 0..<12 {spin(45)}
+        let high=displayedTiles[token]!, p=high.image!.size.width, cg=high.cell!.imageRect(forBounds:high.bounds), title=high.cell!.titleRect(forBounds:high.bounds)
+        dragCheck(p>=86 && p<=90 && abs(cg.width-p)<0.1 && high.frame.height>100,"max 5K increases drawn icon and tile height, capped at 90pt")
+        dragCheck(high.image?.representations.contains{$0.pixelsWide==Int(p*2) && $0.pixelsHigh==Int(p*2)}==true && title.minY>=cg.maxY,
+                  "high icon is rendered from native 2× pixels and doesn't touch title")
+        dragCheck(displayedTiles.values.allSatisfy { background.bounds.contains($0.frame) && $0.frame.maxY<search.frame.minY &&
+            $0.frame.minY>previousButton.frame.maxY && $0.frame.width<=$0.nominalInputFrame.width },
+                  "largest 5K controls and grid stay distinct and onscreen")
+        for _ in 0..<21 {spin(-45)}
+        let low=displayedTiles[token]!
+        dragCheck(low.image!.size.width<=60 && low.image!.size.width<72 && low.frame.height<100,"wheel down shrinks both icon and tile at minimum")
+        dragCheck(old==layout && page==0,"Control-wheel leaves saved order/page untouched")
+        let start=gapScale
+        spin(-30,control:false)
+        dragCheck(page==1 && gapScale==start,"ordinary wheel still flips instead of resizing")
+    }
+    func testNarrow(_ size:CGSize) {
+        preset(1,size)
+        let initial=gapScale
+        spin(45)
+        dragCheck(gapScale>=initial,"wheel up never jumps backwards when one axis is already constrained")
+        for _ in 0..<6 {spin(45)}
+        let blocks=displayedTiles.values.sorted{$0.tag<$1.tag}
+        let ok=blocks.allSatisfy{tile in
+            guard let c=tile.cell,let image=tile.image else{return false}
+            let im=c.imageRect(forBounds:tile.bounds), tx=c.titleRect(forBounds:tile.bounds)
+            return abs(im.width-image.size.width)<0.1 && tx.minY>=im.maxY && background.bounds.contains(tile.frame) &&
+                tile.frame.maxY<search.frame.minY && tile.frame.minY>previousButton.frame.maxY && tile.frame.width<=tile.nominalInputFrame.width
+        }
+        dragCheck(ok,"narrow layout keeps actual rendered icon and text within safe control bounds: "+String(describing:size))
+        let nonoverlap=zip(blocks.indices,blocks).allSatisfy{i,a in !blocks.dropFirst(i+1).contains{$0.frame.intersects(a.frame)}}
+        dragCheck(nonoverlap,"no button frames overlap")
+    }
+    func testFolderPreviewSizes() {
+        let id=layout.createFolder(Self.acceptanceIDs[4],over:Self.acceptanceIDs[3])!
+        let key="folder:"+id.uuidString, screen=CGSize(width:2560,height:1440)
+        applyFilter();preset(1,screen)
+        let base=displayedTiles[key]!
+        dragCheck(base.image?.size.width==72,"collapsed folder preview default unchanged")
+        for _ in 0..<10 {spin(50)}
+        let scaled=displayedTiles[key]!, ci=scaled.cell!.imageRect(forBounds:scaled.bounds)
+        dragCheck(scaled.image!.size.width>72 && abs(scaled.image!.size.width-ci.width)<0.01,"folder preview follows full-size image and button")
+        scaled.showFolderOutline(true)
+        let cue=background.subviews.first{String(describing:type(of:$0))=="FolderDropCue"}
+        let iconBounds=scaled.convert(ci,to:background)
+        dragCheck(cue?.frame.contains(iconBounds)==true && cue!.frame.width<=iconBounds.width+12,"drop cue stays attached to actual enlarged thumbnail")
+        scaled.showFolderOutline(false)
+        openApp(scaled);render()
+        dragCheck(displayedTiles.values.allSatisfy{tile in folderCard?.frame.contains(tile.frame)==true && tile.image!.size.width>72},"expanded folder fits enlarged member icons inside drag/click boundary")
+    }
+}
+Launcher.dragFixture(paged:true).testScaledGrid()
+Launcher.dragFixture(paged:true).testNarrow(CGSize(width:1280,height:720))
+Launcher.dragFixture(paged:true).testNarrow(CGSize(width:900,height:578))
+Launcher.dragFixture(paged:true).testFolderPreviewSizes()
+exit(dragFailure==0 ? 0 : 1)

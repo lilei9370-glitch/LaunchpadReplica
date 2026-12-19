@@ -1,0 +1,125 @@
+let startTime=CACurrentMediaTime()
+let app=NSApplication.shared
+app.setActivationPolicy(.prohibited)
+extension Launcher {
+    func cardFixture(entries count:Int=3, windowSize:NSSize?=nil) -> (UUID, [String]) {
+        if let windowSize {window.setContentSize(windowSize);render()}
+        let ids=Array(filtered.prefix(count).map{$0.app!.id})
+        let folder=layout.createFolder(ids[0],over:ids[1])!
+        for id in ids.dropFirst(2) {_=layout.moveApp(id,into:folder,at:currentFolder(folder)!.apps.count)}
+        applyFilter();render();openApp(displayedTiles["folder:"+folder.uuidString]!);render()
+        return (folder,ids)
+    }
+    func drawnCard() -> NSView? { background.subviews.first{String(describing:type(of:$0))=="FolderCard"} }
+    func expectedFrame() -> CGRect {
+        drawnCard()?.frame ?? grid().frames[0].union(grid().frames[2]).insetBy(dx:-26,dy:-25).intersection(background.bounds)
+    }
+    func cardClick(_ p:NSPoint,count:Int=1) {
+        for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+            let e=NSEvent.mouseEvent(with:kind,location:background.convert(p,to:nil),modifierFlags:[],timestamp:CACurrentMediaTime(),windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:count,pressure:1)!
+            if kind == .leftMouseDown {background.mouseDown(with:e)} else {background.mouseUp(with:e)}
+        }
+    }
+    func testCardGeometry(_ size:NSSize?=nil) {
+        let (id,ids)=cardFixture(windowSize:size)
+        let f=expectedFrame()
+        dragCheck(drawnCard() != nil && f.width>200 && f.height>100 && background.bounds.contains(f) && abs((drawnCard()?.layer?.backgroundColor?.alpha ?? 0)-0.17)<0.001 && drawnCard()?.layer?.cornerRadius==22,"drawn card fits "+String(describing:background.bounds.size))
+        dragCheck(displayedTiles.values.allSatisfy{f.contains($0.frame)} && f.contains(folderTitle.frame) && f.contains(nextButton.frame) && f.contains(previousButton.frame),"card contains apps, rename and page controls")
+        let blank=NSPoint(x:f.minX+44,y:f.minY+30)
+        dragCheck(drawnCard()?.hitTest(blank) == nil,"card is visible decoration but not a mouse target")
+        cardClick(blank,count:2)
+        dragCheck(activeFolder == id && !isDismissed && iconKeys() == Set(ids),"inside blank double-click keeps folder and app open")
+        let corner=NSPoint(x:f.minX+2,y:f.minY+2)
+        cardClick(corner);render()
+        dragCheck(activeFolder==nil && !isDismissed && drawnCard()==nil && iconKeys().contains("folder:"+id.uuidString),"rounded transparent corner click closes only folder")
+        if let source=displayedTiles["folder:"+id.uuidString] {
+            openApp(source);render()
+            let outside=NSPoint(x:max(2,f.minX-14),y:f.midY)
+            cardClick(outside);render()
+            dragCheck(activeFolder==nil && !isDismissed && drawnCard()==nil,"single ordinary outside click wanders no further than parent")
+        }
+    }
+    func testCardTransfer(_ side:Int, cancel:Bool=false, crossPage:Bool=false) {
+        let (id,ids)=cardFixture()
+        let data=layout, tile=displayedTiles[ids[0]]!, f=expectedFrame()
+        let start=NSPoint(x:tile.frame.midX,y:tile.frame.midY)
+        let end:NSPoint
+        switch side {
+        case -1:end=NSPoint(x:f.minX-5,y:start.y)
+        case 1:end=NSPoint(x:f.maxX+5,y:start.y)
+        case 2:end=NSPoint(x:start.x,y:f.maxY+5)
+        default:end=NSPoint(x:start.x,y:f.minY-5)
+        }
+        let nearInside=NSPoint(x:max(f.minX+20,min(f.maxX-20,end.x)),y:max(f.minY+16,min(f.maxY-16,end.y)))
+        beginTravel(tile,nearInside)
+        dragCheck(activeFolder==id && dragTile===tile && layout==data,"continuous drag remains inside actual card on side "+String(side))
+        simulateTile(tile,.leftMouseDragged,end)
+        dragCheck(activeFolder==nil && drawnCard()==nil && !search.isHidden && dragTile===tile && tile.superview===background && tile.image != nil && layout==data,
+                  "crossing visible card side "+String(side)+" immediately reveals parent and retains same ghost while held")
+        if cancel {
+            window.sendEvent(simulationKey(53,"\u{1b}",[]));simulateTile(tile,.leftMouseUp,end);render()
+            dragCheck(activeFolder==id && drawnCard() != nil && layout==data && iconKeys()==Set(ids),"Escape restores entire folder and does not commit")
+            return
+        }
+        let mainGrid=grid()
+        if crossPage {
+            let edge=NSPoint(x:background.bounds.width-12,y:mainGrid.frames[0].midY)
+            simulateTile(tile,.leftMouseDragged,edge)
+            RunLoop.main.run(until:Date().addingTimeInterval(0.57))
+            dragCheck(page==1 && dragTile===tile && layout==data,"continued same drag can cross main grid pages without commit")
+        }
+        // Reenter the old rectangle: not a new folder gesture. Centre on an occupied committed slot.
+        let slot=crossPage ? 12 : 10
+        let drop=NSPoint(x:mainGrid.frames[slot].midX,y:mainGrid.frames[slot].midY)
+        let anchor=filtered[pageSlices[page][slot]].key
+        simulateTile(tile,.leftMouseDragged,drop)
+        dragCheck(activeFolder==nil && !isDismissed && dragTile===tile && layout==data &&
+                  abs(tile.frame.minX+dragOffset.x-drop.x)<0.1 && abs(tile.frame.minY+dragOffset.y-drop.y)<0.1,
+                  "same tile follows pointer through parent until release")
+        simulateTile(tile,.leftMouseUp,drop);render()
+        let items=layout.packedVisiblePages(available:Set(byID.keys))[crossPage ? 1 : 0].items
+        let beforeTarget=items.firstIndex{$0.key==anchor}; let inserted=items.firstIndex{$0.key == .app(ids[0])}
+        dragCheck(activeFolder==nil && dragTile==nil && beforeTarget != nil && inserted==beforeTarget!-1 && layout.allAppIDs==data.allAppIDs &&
+                  currentFolder(id)?.apps.count==2,"mouse-up commits to picked main slot; two siblings remain")
+    }
+    func testHoverSquare(size:NSSize?,targetFolder:Bool) {
+        if let size { window.setContentSize(size); render() }
+        let id=targetFolder ? layout.createFolder(Self.acceptanceIDs[5],over:Self.acceptanceIDs[4]) : nil
+        applyFilter();render()
+        let target=displayedTiles[id.map{"folder:"+$0.uuidString} ?? Self.acceptanceIDs[1]]!
+        let tile=displayedTiles[Self.acceptanceIDs[0]]!
+        let end=NSPoint(x:target.frame.midX,y:target.frame.midY)
+        beginTravel(tile,end)
+        RunLoop.main.run(until:Date().addingTimeInterval(0.63))
+        let cue=background.subviews.first{String(describing:type(of:$0))=="FolderDropCue"}
+        let icon=target.convert(target.cell!.imageRect(forBounds:target.bounds),to:background)
+        let text=target.convert(target.cell!.titleRect(forBounds:target.bounds),to:background)
+        let box=cue?.frame ?? .zero
+        dragCheck(folderArmed && folderCandidate===target && box.width>0 && abs(box.width-box.height)<0.1 &&
+                  abs(box.midX-icon.midX)<0.1 && abs(box.midY-icon.midY)<0.1 && box.contains(icon) &&
+                  box.width>icon.width && box.width <= icon.width+13 && box.intersection(text).height<=0.1 &&
+                  abs((cue?.layer?.backgroundColor?.alpha ?? 0)-0.17)<0.001 && cue?.hitTest(end)==nil,
+                  "armed drop on "+(targetFolder ? "folder" : "app")+" uses centered translucent icon-only square")
+        window.sendEvent(simulationKey(53,"\u{1b}",[]));simulateTile(tile,.leftMouseUp,end);render()
+        dragCheck(background.subviews.allSatisfy{String(describing:type(of:$0)) != "FolderDropCue"},"hover cue clears on Escape")
+    }
+    func testMultipageCard() {
+        let (id,ids)=cardFixture(entries:39,windowSize:NSSize(width:1440,height:900))
+        let card=expectedFrame()
+        dragCheck(pageSlices.count==2 && nextButton.isEnabled && card.contains(nextButton.frame),"folder with 39 apps has two pages and controls inside card")
+        nextButton.performClick(nil)
+        dragCheck(activeFolder==id && page==1 && drawnCard()?.frame==card && iconKeys()==Set(ids.suffix(4)),"folder card frame stays still when changing to shorter page")
+        previousButton.performClick(nil); dragCheck(page==0 && activeFolder==id,"folder retains app paging buttons")
+    }
+}
+Launcher.dragFixture(paged:true).testCardGeometry()
+Launcher.dragFixture(paged:true).testCardGeometry(NSSize(width:1280,height:720))
+Launcher.dragFixture(paged:true).testCardGeometry(NSSize(width:2560,height:1440))
+Launcher.dragFixture(paged:true).testCardTransfer(-1)
+Launcher.dragFixture(paged:true).testCardTransfer(1,crossPage:true)
+Launcher.dragFixture(paged:true).testCardTransfer(2)
+Launcher.dragFixture(paged:true).testCardTransfer(-2,cancel:true)
+Launcher.dragFixture(paged:true).testMultipageCard()
+Launcher.dragFixture(paged:true).testHoverSquare(size:nil,targetFolder:false)
+Launcher.dragFixture(paged:true).testHoverSquare(size:NSSize(width:960,height:650),targetFolder:true)
+exit(dragFailure == 0 ? 0 : 1)

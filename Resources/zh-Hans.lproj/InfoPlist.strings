@@ -1,0 +1,2 @@
+"NSRemovableVolumesUsageDescription" = "仅在你主动选择可移除宗卷里的应用文件夹时，用于列出其中的 App。";
+"NSNetworkVolumesUsageDescription" = "仅在你主动选择网络宗卷里的应用文件夹时，用于列出其中的 App。";

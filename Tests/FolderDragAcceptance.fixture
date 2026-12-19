@@ -1,0 +1,252 @@
+// Appended to a temporary copy of main.swift for isolated native tests only.
+extension Launcher {
+    static let acceptanceIDs = ["bundle:com.apple.calculator", "bundle:com.apple.iCal", "bundle:com.apple.ActivityMonitor",
+                                "bundle:com.apple.AppStore", "bundle:com.apple.Automator", "bundle:com.apple.Chess"]
+    static func dragFixture(paged: Bool = false) -> Launcher {
+        let l = Launcher()
+        // Fixture tests with a 72pt reference must not inherit the user's legacy spacing.
+        l.gapScale = 1
+        let found = Dictionary(uniqueKeysWithValues: AppCatalog.read().map { ($0.id, $0) })
+        let seed = acceptanceIDs.compactMap { found[$0] }
+        dragCheck(seed.count == acceptanceIDs.count, "all real app fixtures found")
+        let extra = paged ? found.values.filter { !acceptanceIDs.contains($0.id) }.sorted{$0.id < $1.id}.prefix(68) : []
+        l.entries = seed + extra
+        l.byID = Dictionary(uniqueKeysWithValues: l.entries.map { ($0.id, $0) })
+        l.layout.syncAvailable(l.entries.map(\.id))
+        l.saveBlocked = true
+        l.buildWindow()
+        l.applyFilter(); l.render()
+        return l
+    }
+    func iconKeys() -> Set<String> {
+        Set(displayedTiles.compactMap { k,v in v.image == nil ? nil : k })
+    }
+    func fixturePoint(_ tile: Tile) -> NSPoint {
+        background.convert(NSPoint(x: tile.frame.midX, y: tile.frame.midY), to: nil)
+    }
+    func quickHoverFixture() {
+        let keys = iconKeys()
+        let (src, dst) = fixturePair()
+        let orignal = layout
+        startDrag(src, from: fixturePoint(src))
+        let p = fixturePoint(dst)
+        updateDrag(src, at:p)
+        finishDrag(src, at:p)
+        render()  // application is offscreen; applyFilter would otherwise not paint
+        dragCheck(layout == orignal && dragTile == nil, "quick hover does not create folder")
+        dragCheck(iconKeys() == keys, "quick hover restores source image, all native tiles visible")
+    }
+    func cancelledFixture() {
+        let keys = iconKeys()
+        let (src, dst) = fixturePair()
+        let old = layout
+        startDrag(src, from:fixturePoint(src))
+        updateDrag(src, at:fixturePoint(dst))
+        cancelDrag()
+        dragCheck(iconKeys() == keys && layout == old && dragTile == nil, "cancel while hovering restores source, no layout mutation")
+    }
+    private func fixturePair() -> (Tile,Tile) {
+        // Force identical hit regions for source and destination during motion by grabbing
+        // its center, and choose source first in dictionary iteration so old code picks itself.
+        let tiles=Array(displayedTiles.values)
+        precondition(tiles.count >= 2)
+        return(tiles[0],tiles[1])
+    }
+    func continuousDrop(_ src: Tile, over dst: Tile, completion: @escaping (NSPoint) -> Void) {
+        let start=fixturePoint(src), finish=fixturePoint(dst)
+        startDrag(src,from:start)
+        func step(_ i: Int) {
+            let t=CGFloat(i)/24
+            let p=NSPoint(x:start.x+(finish.x-start.x)*t,y:start.y+(finish.y-start.y)*t)
+            updateDrag(src,at:p)
+            if i==24 {
+                dragCheck(folderCandidate === dst && folderCandidate !== src, "continuous 24-step approach hits committed destination")
+                dragCheck(hypot(fixturePoint(dst).x-finish.x,fixturePoint(dst).y-finish.y) < 1, "folder target anchored at original grid slot")
+                completion(finish)
+            } else { DispatchQueue.main.asyncAfter(deadline:.now()+0.019) { step(i+1) } }
+        }
+        step(1)
+    }
+    func reorderFixture(after: Bool) {
+        let all=displayedTiles.values.sorted { $0.tag < $1.tag }
+        let source=after ? all[0] : all[4]
+        let target=after ? all[3] : all[1]
+        let span=target.nominalInputFrame
+        let flank=NSPoint(x:span.midX+(after ? 1 : -1)*min(55,span.width*0.34),y:span.midY)
+        let end=background.convert(flank,to:nil)
+        let begin=fixturePoint(source)
+        startDrag(source,from:begin)
+        for i in 1...32 {
+            let t=CGFloat(i)/32
+            updateDrag(source,at:NSPoint(x:begin.x+(end.x-begin.x)*t,y:begin.y+(end.y-begin.y)*t))
+        }
+        finishDrag(source,at:end); render()
+        let ids=layout.pages[0].items.flatMap(\.appIDs)
+        let si=ids.firstIndex(of:source.representedPath!)!, ti=ids.firstIndex(of:target.representedPath!)!
+        dragCheck(si == ti+(after ? 1 : -1) && layout.pages[0].items.count==Self.acceptanceIDs.count &&
+          iconKeys()==Set(Self.acceptanceIDs), after ? "right flank drops after target, no folder or lost icons" : "left flank drops before target, no folder or lost icons")
+    }
+    func gestureFixture() {
+        dragCheck(pageSlices.count >= 2,"enough available icons for real packed paging")
+        func send(_ type: NSEvent.EventType, _ point: NSPoint, count: Int = 1) {
+            let e=NSEvent.mouseEvent(with:type,location:background.convert(point,to:nil),modifierFlags:[],
+              timestamp:CACurrentMediaTime(),windowNumber:0,context:nil,eventNumber:1,clickCount:count,pressure:1)!
+            switch type {
+            case .leftMouseDown: background.mouseDown(with:e)
+            case .leftMouseDragged: background.mouseDragged(with:e)
+            case .leftMouseUp: background.mouseUp(with:e)
+            default: preconditionFailure()
+            }
+        }
+        let p=NSPoint(x:background.bounds.midX,y: self.grid().pager+30)
+        let left=NSPoint(x:p.x-135,y:p.y+10), right=p
+        send(.leftMouseDown,p)
+        for i in 1...6 { send(.leftMouseDragged,NSPoint(x:p.x-Double(i)*20,y:p.y+Double(i))) }
+        dragCheck(page==0 && !isDismissed,"blank drag neither turns nor closes before mouse-up")
+        send(.leftMouseUp,left)
+        dragCheck(page==1 && !isDismissed,"left blank swipe goes forward once and remains open")
+        send(.leftMouseDown,left); send(.leftMouseDragged,right); send(.leftMouseUp,right)
+        dragCheck(page==0 && !isDismissed,"right blank swipe goes back and remains open")
+        send(.leftMouseDown,p); send(.leftMouseDragged,NSPoint(x:p.x+12,y:p.y+100)); send(.leftMouseUp,NSPoint(x:p.x+12,y:p.y+100))
+        dragCheck(page==0 && !isDismissed,"vertical drag neither flips nor dismisses")
+        send(.leftMouseDown,p); send(.leftMouseDragged,left); send(.leftMouseUp,p)
+        dragCheck(!isDismissed,"out-and-back drag is not misread as click")
+        let g=NSPoint(x:(self.grid().frames[0].midX+self.grid().frames[1].midX)/2,y:self.grid().frames[0].midY)
+        send(.leftMouseDown,g); send(.leftMouseUp,g)
+        dragCheck(!isDismissed,"single in-grid blank click stays")
+        send(.leftMouseDown,g,count:2); send(.leftMouseUp,g,count:2)
+        dragCheck(isDismissed,"double in-grid blank click closes on release")
+    }
+    func perimeterFixture() {
+        let p=NSPoint(x:5,y:background.bounds.midY)
+        let here=background.convert(p,to:nil)
+        let down=NSEvent.mouseEvent(with:.leftMouseDown,location:here,modifierFlags:[],timestamp:0,windowNumber:0,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+        let up=NSEvent.mouseEvent(with:.leftMouseUp,location:here,modifierFlags:[],timestamp:0,windowNumber:0,context:nil,eventNumber:2,clickCount:1,pressure:0)!
+        background.mouseDown(with:down)
+        dragCheck(!isDismissed,"perimeter mouse-down allows a possible swipe")
+        background.mouseUp(with:up)
+        dragCheck(isDismissed,"single perimeter click still closes immediately on release")
+    }
+    static func edgeFixture(_ complete: @escaping () -> Void) {
+        let l=dragFixture(paged:true)
+        let group=l.layout.createFolder(acceptanceIDs[2],over:acceptanceIDs[1])!
+        _=l.layout.moveApp(acceptanceIDs[3],into:group,at:2)
+        l.applyFilter();l.render()
+        dragCheck(l.pageSlices[0].count == 35 && l.layout.pages[0].items.count == 33,
+                  "AppKit immediately fills grouped storage holes with visible later page items")
+        let tile=l.displayedTiles[acceptanceIDs.first!]!
+        let start=l.fixturePoint(tile)
+        let edge=l.background.convert(NSPoint(x:l.background.bounds.width-10,y:l.background.bounds.midY),to:nil)
+        l.startDrag(tile,from:start)
+        l.updateDrag(tile,at:edge)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.58) {
+            dragCheck(l.page==1 && l.folderCandidate==nil,"screen edge auto-flips and clears folder hover")
+            l.finishDrag(tile,at:edge); l.render()
+            let available=Set(l.byID.keys)
+            dragCheck(l.layout.packedVisiblePages(available:available)[1].items.first?.appIDs == [acceptanceIDs.first!],
+                      "right edge drop lands on new packed page")
+            guard let returned=l.displayedTiles[acceptanceIDs.first!] else { dragCheck(false,"right-edge source visible on second page"); complete(); return }
+            let left=l.background.convert(NSPoint(x:10,y:l.background.bounds.midY),to:nil)
+            l.startDrag(returned,from:l.fixturePoint(returned))
+            l.updateDrag(returned,at:left)
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.58) {
+                dragCheck(l.page==0 && l.folderCandidate==nil,"left screen edge returns to prior packed page")
+                l.finishDrag(returned,at:left); l.render()
+                dragCheck(l.layout.packedVisiblePages(available:available)[0].items.last?.appIDs == [acceptanceIDs.first!],
+                          "left edge drop lands on prior page without relying on stored page index")
+                complete()
+            }
+        }
+    }
+    func localizedLabelFixture() {
+        let key="bundle:com.apple.ActivityMonitor"
+        dragCheck(displayedTiles[key]?.attributedTitle.string=="活动监视器","AppKit tile uses official system title")
+        for query in ["Activity Monitor","活动监视器"] {
+            search.stringValue=query
+            applyFilter();render()
+            dragCheck(iconKeys()==[key],"AppKit search keeps English alias and Chinese text: "+query)
+        }
+    }
+    func packedFolderExitFixture() {
+        let child=Self.acceptanceIDs[0]
+        let f=layout.createFolder(child,over:Self.acceptanceIDs[1])!
+        applyFilter();render()
+        let visibleKey=layout.packedVisiblePages(available:Set(byID.keys))[0].items.last!.key
+        dragCheck(visibleKey != layout.pages[0].items.last!.key, "visible first page end differs from saved page boundary")
+        let folder=displayedTiles["folder:"+f.uuidString]!
+        openApp(folder);render()
+        let member=displayedTiles[child]!
+        startDrag(member,from:fixturePoint(member))
+        let below=background.convert(NSPoint(x:background.bounds.midX,y:mainGrid().pager+13),to:nil)
+        updateDrag(member,at:below)
+        finishDrag(member,at:below);render()
+        let flattened=layout.pages.flatMap(\.items)
+        let anchor=flattened.firstIndex {$0.key==visibleKey}
+        let moved=flattened.firstIndex {$0.key == .app(child)}
+        dragCheck(activeFolder==nil && currentFolder(f)==nil && anchor != nil && moved==anchor!+1,
+                  "real folder drag-out dissolves last pair and drops after actual packed page end")
+    }
+    static func runArmedFixtures(_ done: @escaping () -> Void) {
+        let l = dragFixture()
+        let tiles=l.displayedTiles.values.sorted {$0.tag < $1.tag}
+        let src=tiles[0], dst=tiles[1]
+        let source = src.representedPath!, destination = dst.representedPath!
+        l.continuousDrop(src,over:dst) { p in
+          DispatchQueue.main.asyncAfter(deadline:.now()+0.63) {
+            dragCheck(l.folderArmed && dst.hasFolderOutlineForAcceptance, "continuous approach arms original destination after hold")
+            l.finishDrag(src,at:p); l.render()
+            guard case let .folder(created)? = l.layout.pages.first?.items.first(where: { if case .folder = $0 { return true }; return false }) else {
+                dragCheck(false, "real folder created"); done(); return
+            }
+            let key = "folder:"+created.id.uuidString
+            let folderTile = l.displayedTiles[key]!
+            dragCheck(created.apps == [destination, source] && l.iconKeys().contains(key), "left to right drop creates visible folder with both apps")
+            dragCheck(folderTile.image?.size == NSSize(width:72,height:72), "native folder thumbnail remains 72pt")
+            dragCheck(!dst.hasFolderOutlineForAcceptance && l.dragTile == nil, "completed drop clears hover decoration and ghost")
+            let afterFolder=l.displayedTiles.values.sorted {$0.tag < $1.tag}
+            guard let third=afterFolder.first(where:{$0.tag > folderTile.tag}), let thirdID=third.representedPath else {
+                dragCheck(false, "third app fixture remains"); done(); return
+            }
+            l.continuousDrop(third,over:folderTile) { point in
+              DispatchQueue.main.asyncAfter(deadline:.now()+0.63) {
+                dragCheck(l.folderArmed, "continuous right to left approach to folder arms")
+                l.finishDrag(third, at:point); l.render()
+                guard let updated = l.currentFolder(created.id), let updatedTile = l.displayedTiles[key] else { dragCheck(false,"existing folder remains visible"); done(); return }
+                dragCheck(updated.apps == [destination,source,thirdID], "drop adds third icon to existing folder")
+                dragCheck(updatedTile.image != nil && updatedTile.image?.size == NSSize(width:72,height:72) &&
+                          !updatedTile.hasFolderOutlineForAcceptance, "updated folder thumbnail visible after mouse up")
+                l.openApp(updatedTile); l.render()
+                dragCheck(l.activeFolder == created.id && !updatedTile.hasFolderOutlineForAcceptance &&
+                          l.iconKeys() == Set(updated.apps) && l.search.isHidden, "opening folder renders all original icons")
+                done()
+              }
+            }
+          }
+        }
+    }
+}
+extension Tile {
+    var hasFolderOutlineForAcceptance: Bool { folderOutline != nil }
+}
+private var dragFailure = 0
+func dragCheck(_ value: Bool,_ detail: String) {
+    if !value { dragFailure += 1 }
+    print((value ? "PASS " : "FAIL ") + detail)
+}
+let startTime = CACurrentMediaTime()
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+Launcher.dragFixture().quickHoverFixture()
+Launcher.dragFixture().cancelledFixture()
+if CommandLine.arguments.contains("--only-recovery") { exit(dragFailure == 0 ? 0 : 1) }
+Launcher.dragFixture().reorderFixture(after:true)
+Launcher.dragFixture().reorderFixture(after:false)
+Launcher.dragFixture(paged:true).gestureFixture()
+Launcher.dragFixture().perimeterFixture()
+Launcher.dragFixture().localizedLabelFixture()
+Launcher.dragFixture(paged:true).packedFolderExitFixture()
+Launcher.runArmedFixtures {
+    Launcher.edgeFixture { exit(dragFailure == 0 ? 0 : 1) }
+}
+DispatchQueue.main.asyncAfter(deadline:.now()+7) { dragCheck(false,"fixture timed out"); exit(2) }
+app.run()
