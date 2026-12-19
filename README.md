@@ -8,6 +8,14 @@
 
 **v0.1.0 未 Apple 公证预览：** 公开下载文件为 `LaunchpadReplica-0.1.0-macos-arm64.zip`（Apple 芯片、macOS 27.3，ZIP 内为 `Launchpad Replica.app`）。它只有临时签名，不等于 Apple 公证；请核对同发行页的 SHA-256。
 
+## 5K 实机截图（2×）
+
+截图来自实际运行的启动台，使用 macOS 自带应用演示，不包含个人布局。
+
+![启动台首页：灰色毛玻璃背景和应用图标网格](docs/screenshots/grid.png)
+
+![文件夹展开：圆角面板内展示系统应用图标](docs/screenshots/folder.png)
+
 ## 上手一分钟
 
 1. 从上方“下载版本”获取发布包，解压后把 App 放进“应用程序”。不改包内文件；先校验 ZIP 的 SHA-256 和解压后 App 的代码签名完整性。公开预览未经过 Apple 公证；首次打开若被拦截，或想直接从特定版本的源码在自己 Mac 上编译，请读[安装与权限](docs/INSTALL.zh-CN.md)。不需要关闭整机安全保护。
